@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.env
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+storage/uploads/*
+storage/hls/*
+storage/thumbs/*
+!storage/uploads/.gitkeep
+!storage/hls/.gitkeep
+!storage/thumbs/.gitkeep
+*.log
+.DS_Store

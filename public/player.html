@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Local Stream Player</title>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0f1115;
+        --panel: #1a1d24;
+        --text: #e8eaed;
+        --muted: #9aa0a6;
+        --accent: #e50914;
+        --border: #2a2f3a;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: "Segoe UI", system-ui, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        min-height: 100vh;
+      }
+      header {
+        padding: 1rem 1.5rem;
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        gap: 1rem;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      header h1 {
+        font-size: 1.1rem;
+        margin: 0;
+        letter-spacing: 0.02em;
+      }
+      main {
+        max-width: 1100px;
+        margin: 0 auto;
+        padding: 1.5rem;
+        display: grid;
+        gap: 1.25rem;
+      }
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 1rem;
+      }
+      label {
+        display: block;
+        font-size: 0.8rem;
+        color: var(--muted);
+        margin-bottom: 0.35rem;
+      }
+      input,
+      button,
+      select {
+        font: inherit;
+      }
+      input {
+        width: 100%;
+        padding: 0.55rem 0.7rem;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: #0c0e12;
+        color: var(--text);
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 1fr 1fr auto;
+        gap: 0.75rem;
+        align-items: end;
+      }
+      @media (max-width: 720px) {
+        .row {
+          grid-template-columns: 1fr;
+        }
+      }
+      button {
+        padding: 0.55rem 1rem;
+        border: 0;
+        border-radius: 6px;
+        background: var(--accent);
+        color: white;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      button.secondary {
+        background: #2b3140;
+      }
+      video {
+        width: 100%;
+        max-height: 70vh;
+        background: #000;
+        border-radius: 8px;
+      }
+      #status {
+        color: var(--muted);
+        font-size: 0.9rem;
+        margin-top: 0.75rem;
+      }
+      #meta h2 {
+        margin: 0 0 0.35rem;
+        font-size: 1.25rem;
+      }
+      #meta p {
+        margin: 0;
+        color: var(--muted);
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+        gap: 0.75rem;
+      }
+      .card {
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        overflow: hidden;
+        cursor: pointer;
+        background: #12151c;
+      }
+      .card img {
+        width: 100%;
+        aspect-ratio: 16/9;
+        object-fit: cover;
+        background: #000;
+        display: block;
+      }
+      .card .cap {
+        padding: 0.5rem 0.6rem;
+        font-size: 0.85rem;
+      }
+      .cap small {
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Local Hybrid Stream</h1>
+      <span id="authBadge" style="color: var(--muted); font-size: 0.85rem">Not signed in</span>
+    </header>
+    <main>
+      <section class="panel">
+        <div class="row">
+          <div>
+            <label for="token">JWT (from register/login) — needed for resume</label>
+            <input id="token" placeholder="paste Bearer token without 'Bearer '" />
+          </div>
+          <div>
+            <label for="videoId">Video ID</label>
+            <input id="videoId" placeholder="video id from upload" />
+          </div>
+          <button id="loadBtn" type="button">Load</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <video id="video" controls playsinline></video>
+        <div id="status">Enter a video id and click Load, or pick from the catalog below.</div>
+        <div id="meta" style="margin-top: 0.75rem"></div>
+      </section>
+
+      <section class="panel">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem">
+          <strong>Catalog (ready)</strong>
+          <button class="secondary" id="refreshCatalog" type="button">Refresh</button>
+        </div>
+        <div class="grid" id="catalog"></div>
+      </section>
+    </main>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const videoEl = $("video");
+      let hls;
+      let lastSave = 0;
+      let currentId = null;
+
+      function qs(name) {
+        return new URLSearchParams(location.search).get(name);
+      }
+
+      function authHeaders() {
+        const t = $("token").value.trim();
+        return t ? { Authorization: "Bearer " + t } : {};
+      }
+
+      function setStatus(msg) {
+        $("status").textContent = msg;
+      }
+
+      function saveToken() {
+        localStorage.setItem("vs_token", $("token").value.trim());
+        $("authBadge").textContent = $("token").value.trim()
+          ? "Signed in (JWT set)"
+          : "Not signed in";
+      }
+
+      async function fetchProgress(id) {
+        if (!$("token").value.trim()) return 0;
+        try {
+          const res = await fetch("/watch/" + id, { headers: authHeaders() });
+          if (!res.ok) return 0;
+          const data = await res.json();
+          return data.progress?.positionSeconds || 0;
+        } catch {
+          return 0;
+        }
+      }
+
+      async function saveProgress(id, position) {
+        if (!$("token").value.trim()) return;
+        const now = Date.now();
+        if (now - lastSave < 5000 && position > 0) return;
+        lastSave = now;
+        try {
+          await fetch("/watch/" + id, {
+            method: "PUT",
+            headers: {
+              "Content-Type": "application/json",
+              ...authHeaders(),
+            },
+            body: JSON.stringify({ positionSeconds: position }),
+          });
+        } catch {
+          /* ignore */
+        }
+      }
+
+      async function loadVideo(id) {
+        currentId = id;
+        $("videoId").value = id;
+        const url = new URL(location.href);
+        url.searchParams.set("id", id);
+        history.replaceState(null, "", url);
+
+        const detailRes = await fetch("/videos/" + id);
+        if (!detailRes.ok) {
+          setStatus("Video not found");
+          return;
+        }
+        const { video } = await detailRes.json();
+        $("meta").innerHTML =
+          "<h2>" +
+          escapeHtml(video.title) +
+          "</h2><p>" +
+          escapeHtml(video.category) +
+          " · " +
+          video.status +
+          (video.duration ? " · " + Math.round(video.duration) + "s" : "") +
+          "</p><p>" +
+          escapeHtml(video.description || "") +
+          "</p>";
+
+        if (video.status !== "ready" || !video.streamUrl) {
+          setStatus("Video is not ready yet (status: " + video.status + "). Refresh when processing finishes.");
+          return;
+        }
+
+        const startAt = await fetchProgress(id);
+        const src = video.streamUrl;
+
+        if (hls) {
+          hls.destroy();
+          hls = null;
+        }
+
+        if (window.Hls && Hls.isSupported()) {
+          hls = new Hls({ enableWorker: true });
+          hls.loadSource(src);
+          hls.attachMedia(videoEl);
+          hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            if (startAt > 0) videoEl.currentTime = startAt;
+            setStatus("Playing HLS · resume at " + Math.floor(startAt) + "s");
+            videoEl.play().catch(() => {});
+          });
+          hls.on(Hls.Events.ERROR, (_, data) => {
+            if (data.fatal) setStatus("HLS error: " + data.type);
+          });
+        } else if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
+          videoEl.src = src;
+          videoEl.addEventListener(
+            "loadedmetadata",
+            () => {
+              if (startAt > 0) videoEl.currentTime = startAt;
+              setStatus("Playing native HLS · resume at " + Math.floor(startAt) + "s");
+            },
+            { once: true }
+          );
+        } else {
+          setStatus("HLS not supported in this browser");
+        }
+      }
+
+      function escapeHtml(s) {
+        return String(s)
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;");
+      }
+
+      async function loadCatalog() {
+        const res = await fetch("/videos?status=ready&limit=50");
+        const data = await res.json();
+        const el = $("catalog");
+        el.innerHTML = "";
+        if (!data.videos?.length) {
+          el.innerHTML = "<p style='color:var(--muted)'>No ready videos yet. Upload via API.</p>";
+          return;
+        }
+        for (const v of data.videos) {
+          const card = document.createElement("div");
+          card.className = "card";
+          card.innerHTML =
+            "<img src='" +
+            (v.thumbnailUrl || "") +
+            "' alt='' onerror=\"this.style.opacity=0.2\" /><div class='cap'><div>" +
+            escapeHtml(v.title) +
+            "</div><small>" +
+            escapeHtml(v.category) +
+            "</small></div>";
+          card.onclick = () => loadVideo(v.id);
+          el.appendChild(card);
+        }
+      }
+
+      $("token").addEventListener("change", saveToken);
+      $("token").addEventListener("blur", saveToken);
+      $("loadBtn").onclick = () => {
+        const id = $("videoId").value.trim();
+        if (id) loadVideo(id);
+      };
+      $("refreshCatalog").onclick = loadCatalog;
+
+      videoEl.addEventListener("timeupdate", () => {
+        if (currentId) saveProgress(currentId, videoEl.currentTime);
+      });
+      window.addEventListener("beforeunload", () => {
+        if (currentId) saveProgress(currentId, videoEl.currentTime);
+      });
+
+      $("token").value = localStorage.getItem("vs_token") || "";
+      saveToken();
+      loadCatalog();
+      const id = qs("id");
+      if (id) {
+        $("videoId").value = id;
+        loadVideo(id);
+      }
+    </script>
+  </body>
+</html>
